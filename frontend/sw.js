@@ -1,4 +1,4 @@
-const CACHE = 'expensekeep-v2';
+const CACHE = 'expensekeep-v3';
 const ASSETS = ['./', './index.html', './css/app.css', './js/app.js', './js/xlsx-export.js', './manifest.json'];
 
 self.addEventListener('install', ev => {

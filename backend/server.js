@@ -11,7 +11,23 @@ const app = express();
 connectDB();
 
 // Middleware
-app.use(cors()); // Enable CORS for all routes (Android app can connect)
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map(o => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+const allowLocalhost = allowedOrigins.some(o => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o));
+
+app.use(cors({
+  origin(origin, callback) {
+    const normalized = origin ? origin.replace(/\/+$/, '') : '';
+    const isLocalOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalized);
+    // Allow non-browser clients (no Origin), all origins when ALLOWED_ORIGINS is unset, or listed/localhost origins
+    if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(normalized) || (allowLocalhost && isLocalOrigin)) {
+      return callback(null, true);
+    }
+    return callback(new Error(`CORS blocked for origin: ${origin}`));
+  }
+})); // Enable CORS for allowed web origins and Android app
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
