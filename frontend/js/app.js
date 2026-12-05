@@ -46,12 +46,12 @@ const CC = ['#5ad1c0', '#7b8cff', '#f0c97a', '#e58fb0', '#8fd18a', '#f0a070', '#
 const MODES = ['Cash', 'UPI', 'Card', 'Net Banking', 'Wallet', 'Other'];
 const TINTS = { '': 'Graphite', ocean: 'Ocean', indigo: 'Indigo', plum: 'Plum', forest: 'Forest', clay: 'Clay', sand: 'Sand' };
 const SW = { '': '#1b2442', ocean: '#1a5563', indigo: '#38428a', plum: '#5a3a78', forest: '#2a5c4c', clay: '#6d4440', sand: '#6b5d36' };
-const S = { notes: [], view: 'notes', q: '', edit: false, id: null, draft: null, items: [], f: '', cat: '', sort: 'new', eid: null, menu: '', list: localStorage.getItem('ek_list') === '1', anim: true, offline: false };
+const S = { notes: [], view: 'notes', q: '', edit: false, id: null, draft: null, activeNote: null, items: [], f: '', cat: '', sort: 'new', eid: null, menu: '', list: localStorage.getItem('ek_list') === '1', anim: true, offline: false };
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const inr = n => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-const note = () => (S.draft && S.id === 'draft') ? S.draft : S.notes.find(n => n._id === S.id);
+const note = () => (S.draft && S.id === 'draft') ? S.draft : (S.notes.find(n => n._id === S.id) || (S.activeNote?._id === S.id ? S.activeNote : null));
 const tint = n => 'c-' + (TINTS[n?.color] !== undefined && n.color ? n.color : 'none');
 
 /* ---------- Offline Cache & Sync Queue ---------- */
@@ -136,6 +136,7 @@ async function flushQueue(showMsg) {
           const expMap = LS.get(K_EXP, {});
           if (expMap[item.tempId]) { expMap[n._id] = expMap[item.tempId]; delete expMap[item.tempId]; LS.set(K_EXP, expMap); }
           if (S.id === item.tempId) S.id = n._id;
+          if (S.activeNote?._id === item.tempId) S.activeNote = { ...S.activeNote, ...n };
         } else if (item.op === 'updateNote') {
           await http('/api/notes/' + resId(item.id), 'PUT', item.data);
         } else if (item.op === 'reorder') {
@@ -398,10 +399,20 @@ async function load() {
   try {
     const view = S.view === 'note' ? S.prev || 'notes' : S.view;
     S.notes = await api('/api/notes?' + new URLSearchParams({ q: S.q, view }));
-    if (S.id && S.id !== 'draft' && S.view === 'note') S.items = await api(`/api/notes/${S.id}/expenses`);
+    if (S.id && S.id !== 'draft' && S.view === 'note') {
+      const found = S.notes.find(n => n._id === S.id);
+      if (found) S.activeNote = found;
+      else if (!S.activeNote || S.activeNote._id !== S.id) {
+        try { S.activeNote = await api(`/api/notes/${S.id}`); } catch {}
+      }
+      S.items = await api(`/api/notes/${S.id}/expenses`);
+    }
     S.err = null;
     if (!S.offline && !S.q) warmCache(S.notes);
-  } catch (e) { S.err = e.message; S.notes = []; }
+  } catch (e) {
+    if (S.view === 'note' && note()) { toast('! ' + e.message); return; }
+    S.err = e.message; S.notes = [];
+  }
   render();
 }
 function card(n, i) {
@@ -461,8 +472,9 @@ function renderNote() {
   rows.sort((x, y) => S.sort === 'old' ? x.date.localeCompare(y.date) : S.sort === 'high' ? y.amount - x.amount : S.sort === 'low' ? x.amount - y.amount : y.date.localeCompare(x.date));
   const e = it.find(x => x._id === S.eid) || {}, pct = n.budget ? spend / n.budget * 100 : 0, R = 40, C = 2 * Math.PI * R;
   const first = !d.querySelector('.sheet'), keepFs = document.activeElement?.id === 'fs';
+  const prevScroll = first ? 0 : d.scrollTop;
   d.hidden = false; d.querySelector('.sheet')?.remove();
-  d.insertAdjacentHTML('beforeend', `<div class="sheet ${tint(n)}" ${first ? '' : 'style="animation:none"'}>
+  d.insertAdjacentHTML('beforeend', `<div class="sheet ${tint(n)}${first ? '' : ' noanim'}">
   <div class="top noprint"><button class="ic" data-act="back" title="Back (Esc)" aria-label="Back">←</button><input class="tt" id="nt" value="${esc(n.name)}" aria-label="Note title">
    <button data-act="npin" title="${n.pinned ? 'Pinned' : 'Pin'}" aria-label="${n.pinned ? 'Pinned' : 'Pin'}">${ico('pin', n.pinned ? 'fill' : '')}<span class="lbl"> ${n.pinned ? 'Pinned' : 'Pin'}</span></button>
    <span class="pop"><button data-act="menu" data-m="col" title="Change colour" aria-label="Change colour">${ico('palette')}</button>${S.menu === 'col' ? `<div class="menu dots">${Object.keys(TINTS).map(c => `<b data-act="setcol" data-c="${c}" title="${TINTS[c]}" style="background:${SW[c]}"></b>`).join('')}</div>` : ''}</span>
@@ -494,17 +506,37 @@ function renderNote() {
    <td class="a"><button data-act="ee" data-i="${r._id}" title="Edit">✎</button> <button data-act="dup" data-i="${r._id}" title="Duplicate">⧉</button> <button class="dn" data-act="dx" data-i="${r._id}" title="Delete">✕</button></td></tr>`).join('')}
    <tr class="totrow"><td colspan="6"><b>TOTAL SPEND</b></td><td class="a"><b style="font-size:17px;color:var(--gold)">${inr(spend)}</b></td><td></td></tr></table>`
       : `<div class="empty" style="padding:34px 10px"><b style="font-size:42px">${it.length ? ico('search') : ico('receipt')}</b><h3>${it.length ? 'No entries match' : 'No entries yet'}</h3>${it.length ? 'Try clearing the search or category filter.' : 'Add your first expense using the form above.'}${it.length ? '' : '<br><br><button class="pri" data-act="focusform">＋ Add first entry</button>'}</div>`}</div></div>`);
+  if (!first) d.scrollTop = prevScroll;
   if (keepFs) { const x = $('#fs'); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }
   if (first) countUps();
+  let savingEntry = false;
   $('#ef').onsubmit = async ev => {
     ev.preventDefault();
+    if (savingEntry) return;
+    savingEntry = true;
+    const submitBtn = $('#ef button.pri');
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = S.eid ? 'Saving…' : 'Adding…'; }
     const b = { date: $('#fd').value, type: $('#ft').value, category: $('#fc').value.trim() || 'Other', purpose: $('#fp').value.trim(), mode: $('#fm').value, amount: parseFloat($('#fa').value) || 0, description: $('#fx').value.trim(), notes: $('#fn').value.trim() };
+    const wasEdit = !!S.eid, editId = S.eid;
     try {
       if (S.id === 'draft') await ensureSaved();
-      if (S.eid) await api(`/api/expenses/${S.eid}`, 'PUT', b);
-      else await api(`/api/notes/${S.id}/expenses`, 'POST', b);
-    } catch { return; }
-    toast(S.eid ? '✔ Entry updated' : '✔ Entry added'); S.eid = null; load();
+      const saved = wasEdit
+        ? await api(`/api/expenses/${editId}`, 'PUT', b)
+        : await api(`/api/notes/${S.id}/expenses`, 'POST', b);
+      if (saved && saved._id) {
+        if (wasEdit) S.items = S.items.map(x => x._id === editId ? saved : x);
+        else S.items = [saved, ...S.items];
+        const expMap = LS.get(K_EXP, {}); expMap[S.id] = S.items; LS.set(K_EXP, expMap);
+      }
+      toast(wasEdit ? '✔ Entry updated' : '✔ Entry added');
+      S.eid = null;
+      renderNote();
+      load();
+    } catch {} finally {
+      savingEntry = false;
+      const btnNow = $('#ef button.pri');
+      if (btnNow) { btnNow.disabled = false; btnNow.innerHTML = S.eid ? `${ico('save')} Save changes` : '＋ Add entry'; }
+    }
   };
   $('#fs').oninput = ev => { S.f = ev.target.value; renderNote(); };
   $('#so').onchange = ev => { S.sort = ev.target.value; renderNote(); };
@@ -528,7 +560,8 @@ async function ensureSaved(overrideName) {
     const n = await api('/api/notes', 'POST', payload);
     S.draft = null;
     S.id = n._id;
-    if (!S.notes.find(x => x._id === n._id)) S.notes.unshift({ ...n, spend: 0, income: 0, total: 0, count: 0, from: null, to: null, cats: [], preview: [] });
+    S.activeNote = { ...n, spend: 0, income: 0, total: 0, count: 0, from: null, to: null, cats: [], preview: [] };
+    if (!S.notes.find(x => x._id === n._id)) S.notes.unshift(S.activeNote);
     return n._id;
   })();
   try { return await savingDraft; } finally { savingDraft = null; }
@@ -536,13 +569,18 @@ async function ensureSaved(overrideName) {
 function openDraft() {
   S.prev = 'notes';
   S.draft = { _id: 'draft', name: 'Unknown', color: '', pinned: false, archived: false, budget: 0 };
+  S.activeNote = null;
   S.id = 'draft'; S.items = []; S.f = ''; S.cat = ''; S.eid = null; S.menu = '';
   S.view = 'note'; render(); $('#dlg').scrollTo(0, 0);
 }
 async function openNote(id) {
   S.draft = null;
   S.prev = S.view === 'note' ? S.prev : S.view; S.id = id; S.f = ''; S.cat = ''; S.eid = null; S.menu = '';
-  try { if (!S.notes.find(x => x._id === id)) S.notes = await api('/api/notes?view=notes'); S.items = await api(`/api/notes/${id}/expenses`); } catch { return; }
+  try {
+    if (!S.notes.find(x => x._id === id)) S.notes = await api('/api/notes?view=notes');
+    S.activeNote = S.notes.find(x => x._id === id) || LS.get(K_NOTES, []).find(x => x._id === id) || await api(`/api/notes/${id}`).catch(() => null);
+    S.items = await api(`/api/notes/${id}/expenses`);
+  } catch { return; }
   S.view = 'note'; render(); $('#dlg').scrollTo(0, 0);
 }
 async function closeNote() {
@@ -555,7 +593,7 @@ async function closeNote() {
       S.draft = null;
     }
   }
-  S.view = S.prev || 'notes'; S.id = null; $('#dlg').hidden = true; $('#dlg').innerHTML = ''; load();
+  S.view = S.prev || 'notes'; S.id = null; S.activeNote = null; $('#dlg').hidden = true; $('#dlg').innerHTML = ''; load();
 }
 function summary() {
   const n = note(), t = S.items.filter(e => e.type !== 'income').reduce((s, e) => s + (+e.amount || 0), 0);
