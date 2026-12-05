@@ -1,0 +1,10 @@
+const r = require('express').Router();
+const c = require('../controllers/noteController');
+r.route('/').get(c.getAllNotes).post(c.createNote);
+r.put('/reorder', c.reorderNotes);
+r.delete('/bin/empty', c.emptyBin);
+r.route('/:id').get(c.getNote).put(c.updateNote).delete(c.deleteNote);
+r.post('/:id/restore', c.restoreNote);
+r.delete('/:id/permanent', c.purgeNote);
+r.get('/:id/download', c.downloadNoteCSV);
+module.exports = r;
