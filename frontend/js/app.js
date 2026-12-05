@@ -396,14 +396,40 @@ function countUps() {
 }
 
 /* ---------- Notes grid ---------- */
-let loadSeq = 0;
+const notesSig = list => (list || []).map(n => `${n._id}|${n.name}|${n.color}|${!!n.pinned}|${!!n.archived}|${!!n.deletedAt}|${n.budget}|${n.spend}|${n.income}|${n.count}|${n.order}`).join(';');
+function lsPatchNote(id, patch) {
+  const notes = LS.get(K_NOTES, []);
+  const n = notes.find(x => x._id === id);
+  if (n) { Object.assign(n, patch); LS.set(K_NOTES, notes); }
+}
+function lsUpsertNote(n) {
+  if (!n || !n._id) return;
+  const notes = LS.get(K_NOTES, []);
+  const idx = notes.findIndex(x => x._id === n._id);
+  if (idx !== -1) notes[idx] = { ...notes[idx], ...n };
+  else notes.unshift(n);
+  LS.set(K_NOTES, notes);
+}
+function renderNetBadge() {
+  const pending = LS.get(K_Q, []).length, nb = $('#net');
+  if (!nb) return;
+  nb.hidden = !(S.offline || pending);
+  nb.innerHTML = S.offline
+    ? `<span>${ico('offline')} Offline${pending ? ` · ${pending} queued` : ''}</span><button data-act="sync">↻ Sync</button>`
+    : `<span>${ico('cloud')} ${pending} pending sync</span><button data-act="sync">Sync</button>`;
+}
+
+let loadSeq = 0, pendingOps = 0;
 async function load() {
+  if (pendingOps > 0) return;
   const seq = ++loadSeq;
   const view = S.view === 'note' ? S.prev || 'notes' : S.view;
   if (!S.notes.length && !S.q) {
     const cached = buildOfflineNotes(view, '');
     if (cached.length) { S.notes = cached; render(); }
   }
+  const prevSig = notesSig(S.notes);
+  const wasErr = !!S.err;
   try {
     const freshNotes = await api('/api/notes?' + new URLSearchParams({ q: S.q, view }));
     if (seq !== loadSeq) return;
@@ -420,6 +446,10 @@ async function load() {
     }
     S.err = null;
     if (!S.offline && !S.q) warmCache(S.notes);
+    if (S.view !== 'note' && !wasErr && prevSig === notesSig(freshNotes)) {
+      renderNetBadge();
+      return;
+    }
   } catch (e) {
     if (seq !== loadSeq) return;
     if (S.view === 'note' && note()) { toast('! ' + e.message); return; }
@@ -455,13 +485,7 @@ function render() {
   $('#te').classList.toggle('on', S.edit); $('#te').innerHTML = S.edit ? '✔<span class="lbl"> Done</span>' : '✎<span class="lbl"> Edit</span>'; $('#te').title = $('#te').ariaLabel = S.edit ? 'Done editing' : 'Edit order'; $('#tl').textContent = S.list ? '☰' : '▦';
   $('#take').hidden = v !== 'notes' || !!S.err; $('#fab').hidden = bin || !!S.err; $('#qx').hidden = !S.q && !$('#searchBox').classList.contains('open'); $('#grid').classList.toggle('list', S.list);
   const tot = S.notes.reduce((s, n) => s + (n.spend || 0), 0); $('#sumAll').textContent = inr(tot); $('#sumCnt').textContent = `${S.notes.length} note${S.notes.length == 1 ? '' : 's'}`;
-  const pending = LS.get(K_Q, []).length, nb = $('#net');
-  if (nb) {
-    nb.hidden = !(S.offline || pending);
-    nb.innerHTML = S.offline
-      ? `<span>${ico('offline')} Offline${pending ? ` · ${pending} queued` : ''}</span><button data-act="sync">↻ Sync</button>`
-      : `<span>${ico('cloud')} ${pending} pending sync</span><button data-act="sync">Sync</button>`;
-  }
+  renderNetBadge();
   const h = $('#hint'); h.hidden = !(bin || S.edit) || !!S.err;
   h.innerHTML = bin ? `${ico('trash')} Notes in the Bin are deleted forever after 30 days. ${S.notes.length ? '<button class="dn" data-act="empty">Empty Bin</button>' : ''}` : 'Edit mode — drag cards (or use ◀ ▶) to place notes wherever you like, then press Done.';
   if (S.err) $('#grid').innerHTML = `<div class="empty"><b>${ico('offline')}</b><h3>Can’t reach your data</h3>${esc(S.err)}<br><br><button class="pri" data-act="retry">↻ Try again</button></div>`;
@@ -487,6 +511,7 @@ function syncNoteCardSummary(noteId) {
     cats: Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 4),
     preview: l.slice(0, 3)
   });
+  lsUpsertNote(target);
 }
 function noteRowsAndChipsHtml() {
   const it = S.items, ex = it.filter(e => e.type !== 'income'), spend = ex.reduce((s, e) => s + (+e.amount || 0), 0);
@@ -638,6 +663,7 @@ async function ensureSaved(overrideName) {
     S.draft = null;
     S.id = n._id;
     S.activeNote = { ...n, spend: 0, income: 0, total: 0, count: 0, from: null, to: null, cats: [], preview: [] };
+    lsUpsertNote(S.activeNote);
     if (!S.notes.find(x => x._id === n._id)) S.notes.unshift(S.activeNote);
     return n._id;
   })();
@@ -698,10 +724,16 @@ async function toBin(id) {
     return;
   }
   S.notes = S.notes.filter(x => x._id !== id);
+  lsPatchNote(id, { deletedAt: new Date().toISOString() });
   if (S.view === 'note') { S.view = S.prev || 'notes'; S.id = null; S.activeNote = null; $('#dlg').hidden = true; $('#dlg').innerHTML = ''; }
   render();
-  try { await api('/api/notes/' + id, 'DELETE'); } catch { load(); return; }
-  load(); toast('Moved to Bin — kept for 30 days', async () => { await api(`/api/notes/${id}/restore`, 'POST'); load(); });
+  toast('Moved to Bin — kept for 30 days', async () => {
+    lsPatchNote(id, { deletedAt: null });
+    pendingOps++;
+    try { await api(`/api/notes/${id}/restore`, 'POST'); } catch {} finally { if (--pendingOps === 0) load(); }
+  });
+  pendingOps++;
+  try { await api('/api/notes/' + id, 'DELETE'); } catch {} finally { if (--pendingOps === 0) load(); }
 }
 let creating = false;
 async function createNote() {
@@ -725,6 +757,7 @@ const upd = async (id, b, msg) => {
     return;
   }
   const target = S.notes.find(x => x._id === id) || (S.activeNote?._id === id ? S.activeNote : null);
+  lsPatchNote(id, b);
   if (target) {
     Object.assign(target, b);
     if (b.archived !== undefined && S.view !== 'note') S.notes = S.notes.filter(x => x._id !== id);
@@ -735,8 +768,8 @@ const upd = async (id, b, msg) => {
     if (S.view === 'note') renderNote(); else render();
   }
   if (msg) toast(msg);
-  try { await api('/api/notes/' + id, 'PUT', b); } catch { load(); return; }
-  load();
+  pendingOps++;
+  try { await api('/api/notes/' + id, 'PUT', b); } catch {} finally { if (--pendingOps === 0) load(); }
 };
 document.addEventListener('click', async ev => {
   const t = ev.target.closest('[data-act]'), c = ev.target.closest('.card');
@@ -744,8 +777,14 @@ document.addEventListener('click', async ev => {
   if (S.menu && !ev.target.closest('.menu') && !(t && t.dataset.act === 'menu')) { S.menu = ''; renderNote(); }
   if ($('#searchBox').classList.contains('open') && !ev.target.closest('#searchBox') && !$('#q').value.trim() && !S.q) closeSearch();
   if (!t) { if (c && !S.edit && S.view !== 'note' && S.view !== 'bin' && !ev.target.closest('[data-stop]')) { openNote(c.dataset.id); } return; }
-  const id = c?.dataset.id || S.id, a = t.dataset.act, n = id === 'draft' ? S.draft : S.notes.find(x => x._id === id);
-  if (a === 'tab') { S.view = t.dataset.v; S.prev = null; S.edit = false; S.anim = true; $('#side').classList.remove('open'); $('#dlg').hidden = true; load(); }
+  const id = c?.dataset.id || S.id, a = t.dataset.act, n = id === 'draft' ? S.draft : (S.notes.find(x => x._id === id) || (S.activeNote?._id === id ? S.activeNote : null));
+  if (a === 'tab') {
+    S.view = t.dataset.v; S.prev = null; S.edit = false; S.err = null; S.anim = true;
+    $('#side').classList.remove('open'); $('#dlg').hidden = true;
+    S.notes = buildOfflineNotes(S.view, S.q);
+    render();
+    load();
+  }
   else if (a === 'hamb') $('#side').classList.toggle('open');
   else if (a === 'layout') { S.list = !S.list; localStorage.setItem('ek_list', S.list ? '1' : '0'); render(); }
   else if (a === 'edit') { S.edit = !S.edit; render(); if (S.edit) toast('Drag cards or tap ◀ ▶ to rearrange'); }
@@ -753,9 +792,33 @@ document.addEventListener('click', async ev => {
   else if (a === 'clearq') { $('#q').value = ''; S.q = ''; closeSearch(); load(); }
   else if (a === 'newfocus') { scrollTo({ top: 0, behavior: 'smooth' }); $('#nn').focus(); }
   else if (a === 'del') toBin(id);
-  else if (a === 'restore') { try { await api(`/api/notes/${id}/restore`, 'POST'); toast('↻ Note restored'); load(); } catch {} }
-  else if (a === 'purge') { if (await askConfirm('Delete note forever?', 'This note and all its expenses will be permanently deleted. This cannot be undone.', 'Delete forever')) { try { await api(`/api/notes/${id}/permanent`, 'DELETE'); toast('Note deleted permanently'); load(); } catch {} } }
-  else if (a === 'empty') { if (await askConfirm('Empty Bin?', 'All notes in the Bin will be permanently deleted. This cannot be undone.', 'Empty Bin')) { try { await api('/api/notes/bin/empty', 'DELETE'); toast('Bin emptied'); load(); } catch {} } }
+  else if (a === 'restore') {
+    S.notes = S.notes.filter(x => x._id !== id);
+    lsPatchNote(id, { deletedAt: null });
+    render(); toast('↻ Note restored');
+    pendingOps++;
+    try { await api(`/api/notes/${id}/restore`, 'POST'); } catch {} finally { if (--pendingOps === 0) load(); }
+  }
+  else if (a === 'purge') {
+    if (await askConfirm('Delete note forever?', 'This note and all its expenses will be permanently deleted. This cannot be undone.', 'Delete forever')) {
+      S.notes = S.notes.filter(x => x._id !== id);
+      LS.set(K_NOTES, LS.get(K_NOTES, []).filter(x => x._id !== id));
+      const em = LS.get(K_EXP, {}); delete em[id]; LS.set(K_EXP, em);
+      render(); toast('Note deleted permanently');
+      pendingOps++;
+      try { await api(`/api/notes/${id}/permanent`, 'DELETE'); } catch {} finally { if (--pendingOps === 0) load(); }
+    }
+  }
+  else if (a === 'empty') {
+    if (await askConfirm('Empty Bin?', 'All notes in the Bin will be permanently deleted. This cannot be undone.', 'Empty Bin')) {
+      const notes = LS.get(K_NOTES, []), em = LS.get(K_EXP, {}), keep = [];
+      notes.forEach(x => { if (x.deletedAt) delete em[x._id]; else keep.push(x); });
+      LS.set(K_NOTES, keep); LS.set(K_EXP, em);
+      S.notes = []; render(); toast('Bin emptied');
+      pendingOps++;
+      try { await api('/api/notes/bin/empty', 'DELETE'); } catch {} finally { if (--pendingOps === 0) load(); }
+    }
+  }
   else if (a === 'pin' || a === 'npin') upd(id, { pinned: !n.pinned }, n.pinned ? 'Unpinned' : '★ Pinned to front');
   else if (a === 'arch' || a === 'narch') { if (a === 'narch' && id !== 'draft') { S.view = S.prev || 'notes'; S.id = null; $('#dlg').hidden = true; $('#dlg').innerHTML = ''; } upd(id, { archived: !n.archived }, n.archived ? 'Moved to Notes' : 'Archived'); }
   else if (a === 'color') upd(id, { color: Object.keys(TINTS)[(Object.keys(TINTS).indexOf(n.color || '') + 1) % 7] });
