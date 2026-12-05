@@ -1,4 +1,4 @@
-const CACHE = 'expensekeep-v14';
+const CACHE = 'expensekeep-v16';
 const ASSETS = ['./', './index.html', './css/app.css', './js/app.js', './js/xlsx-export.js', './manifest.json', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', ev => {
@@ -19,14 +19,18 @@ self.addEventListener('fetch', ev => {
   if (url.origin !== location.origin || url.pathname.startsWith('/api')) return;
 
   ev.respondWith(
-    fetch(req)
-      .then(res => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
-        }
-        return res;
-      })
-      .catch(() => caches.match(req).then(hit => hit || (req.mode === 'navigate' ? caches.match('./index.html') : undefined)))
+    caches.match(req).then(hit => {
+      const net = fetch(req)
+        .then(res => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => hit || (req.mode === 'navigate' ? caches.match('./index.html') : undefined));
+      if (hit) ev.waitUntil(net.catch(() => {}));
+      return hit || net;
+    })
   );
 });

@@ -424,9 +424,10 @@ async function load() {
   if (pendingOps > 0) return;
   const seq = ++loadSeq;
   const view = S.view === 'note' ? S.prev || 'notes' : S.view;
-  if (!S.notes.length && !S.q) {
-    const cached = buildOfflineNotes(view, '');
-    if (cached.length) { S.notes = cached; render(); }
+  if (!S.notes.length && !S.q && S.view !== 'note') {
+    S.notes = buildOfflineNotes(view, '');
+    render();
+    if (!S.notes.length) S.anim = true;
   }
   const prevSig = notesSig(S.notes);
   const wasErr = !!S.err;
@@ -949,8 +950,7 @@ window.addEventListener('online', async () => { if (await flushQueue(true)) load
     btn.style.right = 'auto';
     btn.style.bottom = 'auto';
   };
-  const savedPos = LS.get('ek_inst_pos', null);
-  if (savedPos) applyPos(savedPos);
+  try { localStorage.removeItem('ek_inst_pos'); } catch {}
   window.addEventListener('resize', () => {
     if (btn.style.left && btn.style.top) applyPos({ x: parseFloat(btn.style.left), y: parseFloat(btn.style.top) });
   });
@@ -1007,8 +1007,6 @@ window.addEventListener('online', async () => { if (await flushQueue(true)) load
     btn.classList.remove('dragging');
     try { btn.releasePointerCapture(e.pointerId); } catch {}
     if (moved) {
-      const r = btn.getBoundingClientRect();
-      LS.set('ek_inst_pos', { x: Math.round(r.left), y: Math.round(r.top) });
       justDragged = true;
       setTimeout(() => { justDragged = false; }, 60);
     }
