@@ -788,7 +788,7 @@ window.addEventListener('online', async () => { if (await flushQueue(true)) load
     installPrompt = null;
     localStorage.setItem('ek_installed', '1');
     btn.hidden = true;
-    toast('✓ ExpenseKeep installed as an app');
+    toast('✓ ExpenseKeep installed');
   });
 
   let dragging = false, moved = false, justDragged = false, sx = 0, sy = 0, ox = 0, oy = 0;
