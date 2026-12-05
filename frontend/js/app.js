@@ -971,6 +971,24 @@ window.addEventListener('online', async () => { if (await flushQueue(true)) load
   };
   refreshVisibility();
 
+  let checkingInstall = false;
+  const waitForInstalled = async () => {
+    if (checkingInstall) return;
+    checkingInstall = true;
+    toast('Installing ExpenseKeep…');
+    if (!navigator.getInstalledRelatedApps) return;
+    for (let i = 0; i < 15; i++) {
+      await new Promise(r => setTimeout(r, 2000));
+      try {
+        const apps = await navigator.getInstalledRelatedApps();
+        if (apps && apps.length > 0) {
+          toast('✓ ExpenseKeep installed');
+          return;
+        }
+      } catch { return; }
+    }
+  };
+
   window.addEventListener('beforeinstallprompt', e => {
     e.preventDefault();
     installPrompt = e;
@@ -981,7 +999,7 @@ window.addEventListener('online', async () => { if (await flushQueue(true)) load
     installPrompt = null;
     localStorage.setItem('ek_installed', '1');
     btn.hidden = true;
-    toast('✓ ExpenseKeep installed');
+    waitForInstalled();
   });
 
   let dragging = false, moved = false, justDragged = false, sx = 0, sy = 0, ox = 0, oy = 0;
@@ -1023,6 +1041,7 @@ window.addEventListener('online', async () => { if (await flushQueue(true)) load
         installPrompt = null;
         localStorage.setItem('ek_installed', '1');
         btn.hidden = true;
+        waitForInstalled();
       }
       return;
     }
