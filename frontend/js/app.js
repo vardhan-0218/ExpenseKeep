@@ -358,11 +358,12 @@ async function downloadCSV(id) {   // now downloads a real Excel (.xlsx) file
   toast('✔ Excel file downloaded');
 }
 
-function askConfirm(title, msg, okLabel = 'Delete') {
+function askConfirm(title, msg, okLabel = 'Delete', opts = {}) {
+  const { danger = true, icon = 'warn', cancelLabel = 'Cancel' } = opts;
   return new Promise(resolve => {
     const p = $('#pop');
     p.hidden = false;
-    p.innerHTML = `<div class="popbox"><h3>${ico('warn')} ${esc(title)}</h3><p>${esc(msg)}</p><div class="popacts"><button type="button" data-p="no">Cancel</button><button type="button" class="danger" data-p="yes">${esc(okLabel)}</button></div></div>`;
+    p.innerHTML = `<div class="popbox"><h3>${ico(icon)} ${esc(title)}</h3><p>${esc(msg)}</p><div class="popacts"><button type="button" data-p="no">${esc(cancelLabel)}</button><button type="button" class="${danger ? 'danger' : 'pri'}" data-p="yes">${esc(okLabel)}</button></div></div>`;
     const done = val => {
       p.hidden = true;
       p.innerHTML = '';
@@ -729,5 +730,118 @@ document.addEventListener('keydown', e => {
   if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); openSearch(); }
 });
 window.addEventListener('online', async () => { if (await flushQueue(true)) load(); });
+(() => {
+  const btn = $('#instFab');
+  if (!btn) return;
+  const isStandalone = () =>
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: fullscreen)').matches ||
+    window.matchMedia('(display-mode: minimal-ui)').matches ||
+    navigator.standalone === true;
+  if (isStandalone()) { btn.hidden = true; return; }
+
+  let installPrompt = null;
+  const clampPos = (x, y) => {
+    const w = btn.offsetWidth || 56, h = btn.offsetHeight || 56;
+    return {
+      x: Math.min(Math.max(8, x), Math.max(8, window.innerWidth - w - 8)),
+      y: Math.min(Math.max(8, y), Math.max(8, window.innerHeight - h - 8))
+    };
+  };
+  const applyPos = pos => {
+    if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number') return;
+    const p = clampPos(pos.x, pos.y);
+    btn.style.left = p.x + 'px';
+    btn.style.top = p.y + 'px';
+    btn.style.right = 'auto';
+    btn.style.bottom = 'auto';
+  };
+  const savedPos = LS.get('ek_inst_pos', null);
+  if (savedPos) applyPos(savedPos);
+  window.addEventListener('resize', () => {
+    if (btn.style.left && btn.style.top) applyPos({ x: parseFloat(btn.style.left), y: parseFloat(btn.style.top) });
+  });
+
+  const refreshVisibility = async () => {
+    if (isStandalone() || localStorage.getItem('ek_installed') === '1') { btn.hidden = true; return; }
+    try {
+      if (navigator.getInstalledRelatedApps) {
+        const apps = await navigator.getInstalledRelatedApps();
+        if (apps && apps.length > 0) {
+          localStorage.setItem('ek_installed', '1');
+          btn.hidden = true;
+          return;
+        }
+      }
+    } catch {}
+    btn.hidden = false;
+  };
+  refreshVisibility();
+
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    installPrompt = e;
+    localStorage.removeItem('ek_installed');
+    if (!isStandalone()) btn.hidden = false;
+  });
+  window.addEventListener('appinstalled', () => {
+    installPrompt = null;
+    localStorage.setItem('ek_installed', '1');
+    btn.hidden = true;
+    toast('✓ ExpenseKeep installed as an app');
+  });
+
+  let dragging = false, moved = false, justDragged = false, sx = 0, sy = 0, ox = 0, oy = 0;
+  btn.addEventListener('pointerdown', e => {
+    if (e.button && e.button !== 0) return;
+    const r = btn.getBoundingClientRect();
+    dragging = true; moved = false;
+    sx = e.clientX; sy = e.clientY;
+    ox = e.clientX - r.left; oy = e.clientY - r.top;
+    try { btn.setPointerCapture(e.pointerId); } catch {}
+  });
+  btn.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    if (!moved && Math.hypot(e.clientX - sx, e.clientY - sy) > 6) {
+      moved = true;
+      btn.classList.add('dragging');
+    }
+    if (moved) applyPos({ x: e.clientX - ox, y: e.clientY - oy });
+  });
+  const endDrag = e => {
+    if (!dragging) return;
+    dragging = false;
+    btn.classList.remove('dragging');
+    try { btn.releasePointerCapture(e.pointerId); } catch {}
+    if (moved) {
+      const r = btn.getBoundingClientRect();
+      LS.set('ek_inst_pos', { x: Math.round(r.left), y: Math.round(r.top) });
+      justDragged = true;
+      setTimeout(() => { justDragged = false; }, 60);
+    }
+  };
+  btn.addEventListener('pointerup', endDrag);
+  btn.addEventListener('pointercancel', endDrag);
+
+  btn.addEventListener('click', async () => {
+    if (justDragged) return;
+    if (installPrompt) {
+      installPrompt.prompt();
+      const { outcome } = await installPrompt.userChoice.catch(() => ({ outcome: 'dismissed' }));
+      if (outcome === 'accepted') {
+        installPrompt = null;
+        localStorage.setItem('ek_installed', '1');
+        btn.hidden = true;
+      }
+      return;
+    }
+    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    const tip = isIOS
+      ? 'In Safari, tap the Share button at the bottom, then choose "Add to Home Screen".'
+      : 'Tap Chrome’s ⋮ menu → "Install app" (or "Add to Home screen" → "Install").';
+    const hide = await askConfirm('Install ExpenseKeep', tip, 'Already installed', { danger: false, icon: 'download', cancelLabel: 'Close' });
+    if (hide) { localStorage.setItem('ek_installed', '1'); btn.hidden = true; }
+  });
+})();
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 load();

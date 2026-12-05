@@ -8,6 +8,13 @@
   "display": "standalone",
   "background_color": "#0b1020",
   "theme_color": "#0d1220",
+  "prefer_related_applications": false,
+  "related_applications": [
+    {
+      "platform": "webapp",
+      "url": "https://expensekeep-frontend.vercel.app/manifest.json"
+    }
+  ],
   "icons": [
     {
       "src": "/icons/icon-192.png",
