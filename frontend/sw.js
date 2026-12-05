@@ -1,5 +1,5 @@
-const CACHE = 'expensekeep-v3';
-const ASSETS = ['./', './index.html', './css/app.css', './js/app.js', './js/xlsx-export.js', './manifest.json'];
+const CACHE = 'expensekeep-v4';
+const ASSETS = ['./', './index.html', './css/app.css', './js/app.js', './js/xlsx-export.js', './manifest.json', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', ev => {
   ev.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
