@@ -519,8 +519,12 @@ function renderNote() {
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = S.eid ? 'Saving…' : 'Adding…'; }
     const b = { date: $('#fd').value, type: $('#ft').value, category: $('#fc').value.trim() || 'Other', purpose: $('#fp').value.trim(), mode: $('#fm').value, amount: parseFloat($('#fa').value) || 0, description: $('#fx').value.trim(), notes: $('#fn').value.trim() };
     const wasEdit = !!S.eid, editId = S.eid;
+    const titleVal = $('#nt')?.value?.trim();
     try {
       if (S.id === 'draft') await ensureSaved();
+      else if (titleVal && titleVal !== note()?.name) {
+        await api(`/api/notes/${S.id}`, 'PUT', { name: titleVal }).catch(() => {});
+      }
       const saved = wasEdit
         ? await api(`/api/expenses/${editId}`, 'PUT', b)
         : await api(`/api/notes/${S.id}/expenses`, 'POST', b);
@@ -531,8 +535,17 @@ function renderNote() {
       }
       toast(wasEdit ? '✔ Entry updated' : '✔ Entry added');
       S.eid = null;
-      renderNote();
-      load();
+      if (wasEdit) {
+        renderNote();
+        load();
+      } else {
+        S.view = S.prev || 'notes';
+        S.id = null;
+        S.activeNote = null;
+        $('#dlg').hidden = true;
+        $('#dlg').innerHTML = '';
+        await load();
+      }
     } catch {} finally {
       savingEntry = false;
       const btnNow = $('#ef button.pri');
