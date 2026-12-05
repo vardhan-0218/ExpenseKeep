@@ -11,18 +11,23 @@ const app = express();
 connectDB();
 
 // Middleware
-const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+const BUILTIN_ORIGINS = [
+  'https://expensekeep-frontend.vercel.app',
+  'https://expensekeep.onrender.com'
+];
+const envOrigins = (process.env.ALLOWED_ORIGINS || '')
   .split(',')
   .map(o => o.trim().replace(/\/+$/, ''))
   .filter(Boolean);
-const allowLocalhost = allowedOrigins.some(o => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o));
+const allowedOrigins = new Set([...BUILTIN_ORIGINS, ...envOrigins]);
+const allowLocalhost = envOrigins.some(o => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o));
 
 app.use(cors({
   origin(origin, callback) {
     const normalized = origin ? origin.replace(/\/+$/, '') : '';
     const isLocalOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalized);
-    // Allow non-browser clients (no Origin), all origins when ALLOWED_ORIGINS is unset, or listed/localhost origins
-    if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(normalized) || (allowLocalhost && isLocalOrigin)) {
+    // Allow non-browser clients (no Origin), all origins when ALLOWED_ORIGINS is unset, or built-in/listed/localhost origins
+    if (!origin || envOrigins.length === 0 || allowedOrigins.has(normalized) || (allowLocalhost && isLocalOrigin)) {
       return callback(null, true);
     }
     return callback(new Error(`CORS blocked for origin: ${origin}`));

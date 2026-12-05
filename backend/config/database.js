@@ -4,8 +4,11 @@ const mongoose = require('mongoose');
 // FIX for "querySrv ECONNREFUSED": many ISP / router / college DNS servers
 // cannot answer the SRV lookup that mongodb+srv:// needs. Node does this
 // lookup itself, so we point it at public DNS servers (works on any OS).
-const DNS_SERVERS = (process.env.DNS_SERVERS || '8.8.8.8,1.1.1.1').split(',').map(s => s.trim()).filter(Boolean);
-try { dns.setServers(DNS_SERVERS); } catch (e) { console.warn('Could not set DNS servers:', e.message); }
+const defaultDns = process.env.RENDER ? '' : '8.8.8.8,1.1.1.1';
+const DNS_SERVERS = (process.env.DNS_SERVERS ?? defaultDns).split(',').map(s => s.trim()).filter(Boolean);
+if (DNS_SERVERS.length) {
+  try { dns.setServers(DNS_SERVERS); } catch (e) { console.warn('Could not set DNS servers:', e.message); }
+}
 if (dns.setDefaultResultOrder) dns.setDefaultResultOrder('ipv4first');
 
 const connectDB = async () => {
