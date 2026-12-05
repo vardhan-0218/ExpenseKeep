@@ -787,7 +787,7 @@ document.addEventListener('click', async ev => {
   }
   else if (a === 'hamb') $('#side').classList.toggle('open');
   else if (a === 'layout') { S.list = !S.list; localStorage.setItem('ek_list', S.list ? '1' : '0'); render(); }
-  else if (a === 'edit') { S.edit = !S.edit; render(); if (S.edit) toast('Drag cards or tap ◀ ▶ to rearrange'); }
+  else if (a === 'edit') { S.edit = !S.edit; render(); }
   else if (a === 'retry' || a === 'sync') { await flushQueue(true); load(); }
   else if (a === 'clearq') { $('#q').value = ''; S.q = ''; closeSearch(); load(); }
   else if (a === 'newfocus') { scrollTo({ top: 0, behavior: 'smooth' }); $('#nn').focus(); }
