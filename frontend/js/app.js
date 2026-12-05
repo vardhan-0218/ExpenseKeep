@@ -396,21 +396,32 @@ function countUps() {
 }
 
 /* ---------- Notes grid ---------- */
+let loadSeq = 0;
 async function load() {
+  const seq = ++loadSeq;
+  const view = S.view === 'note' ? S.prev || 'notes' : S.view;
+  if (!S.notes.length && !S.q) {
+    const cached = buildOfflineNotes(view, '');
+    if (cached.length) { S.notes = cached; render(); }
+  }
   try {
-    const view = S.view === 'note' ? S.prev || 'notes' : S.view;
-    S.notes = await api('/api/notes?' + new URLSearchParams({ q: S.q, view }));
+    const freshNotes = await api('/api/notes?' + new URLSearchParams({ q: S.q, view }));
+    if (seq !== loadSeq) return;
+    S.notes = freshNotes;
     if (S.id && S.id !== 'draft' && S.view === 'note') {
       const found = S.notes.find(n => n._id === S.id);
       if (found) S.activeNote = found;
       else if (!S.activeNote || S.activeNote._id !== S.id) {
         try { S.activeNote = await api(`/api/notes/${S.id}`); } catch {}
       }
-      S.items = await api(`/api/notes/${S.id}/expenses`);
+      const freshItems = await api(`/api/notes/${S.id}/expenses`);
+      if (seq !== loadSeq) return;
+      S.items = freshItems;
     }
     S.err = null;
     if (!S.offline && !S.q) warmCache(S.notes);
   } catch (e) {
+    if (seq !== loadSeq) return;
     if (S.view === 'note' && note()) { toast('! ' + e.message); return; }
     S.err = e.message; S.notes = [];
   }
@@ -462,17 +473,60 @@ function render() {
 
 /* ---------- Note sheet ---------- */
 const stat = (t, v, i, c = '', n) => `<div class="stat ${c}" style="--i:${i}"><span>${t}</span><b ${n !== undefined ? `data-n="${n}" data-m="1"` : ''}>${v}</b></div>`;
+function syncNoteCardSummary(noteId) {
+  if (!noteId || noteId === 'draft') return;
+  const target = S.notes.find(x => x._id === noteId) || (S.activeNote?._id === noteId ? S.activeNote : null);
+  if (!target) return;
+  const l = S.items.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '') || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const cats = {}; let spend = 0, income = 0;
+  l.forEach(e => { if (e.type === 'income') income += +e.amount || 0; else { spend += +e.amount || 0; const c = e.category || 'Other'; cats[c] = (cats[c] || 0) + (+e.amount || 0); } });
+  Object.assign(target, {
+    spend, income, total: spend, count: l.length,
+    from: l.length ? l[l.length - 1].date : null,
+    to: l.length ? l[0].date : null,
+    cats: Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 4),
+    preview: l.slice(0, 3)
+  });
+}
+function noteRowsAndChipsHtml() {
+  const it = S.items, ex = it.filter(e => e.type !== 'income'), spend = ex.reduce((s, e) => s + (+e.amount || 0), 0);
+  const f = S.f.toLowerCase();
+  const rows = it.filter(e => (!S.cat || (e.category || 'Other') === S.cat) && (!f || [e.date, e.category, e.purpose, e.mode, e.description, e.notes, e.amount].join(' ').toLowerCase().includes(f)));
+  rows.sort((x, y) => S.sort === 'old' ? x.date.localeCompare(y.date) : S.sort === 'high' ? y.amount - x.amount : S.sort === 'low' ? x.amount - y.amount : y.date.localeCompare(x.date));
+  const cats = [...new Set(it.map(x => x.category || 'Other'))];
+  const chips = cats.length > 1 ? `<div class="chipf noprint"><button data-act="cf" data-c="" class="${S.cat ? '' : 'on'}">All</button>${cats.map(c => `<button data-act="cf" data-c="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${CATS[c] || ico('tag')} ${esc(c)}</button>`).join('')}</div>` : '';
+  const table = rows.length ? `<table><tr><th>Date</th><th>Type</th><th>Category</th><th>Purpose</th><th>Mode</th><th>Description / Notes</th><th class="a">Amount</th><th></th></tr>
+   ${rows.map((r, i) => `<tr class="row" style="--i:${Math.min(i, 12)}"><td>${r.date}</td><td>${r.type === 'income' ? '<span class="tag inc">Income</span>' : 'Expense'}</td><td><span class="tag">${CATS[r.category] || ico('tag')} ${esc(r.category)}</span></td><td><b>${esc(r.purpose)}</b></td><td>${esc(r.mode)}</td>
+   <td>${esc(r.description)}${r.notes ? `<br><small class="mu">${ico('note')} ${esc(r.notes)}</small>` : ''}</td><td class="a"><b>${r.type === 'income' ? '+' : ''}${inr(r.amount)}</b></td>
+   <td class="a"><button data-act="ee" data-i="${r._id}" title="Edit">✎</button> <button data-act="dup" data-i="${r._id}" title="Duplicate">⧉</button> <button class="dn" data-act="dx" data-i="${r._id}" title="Delete">✕</button></td></tr>`).join('')}
+   <tr class="totrow"><td colspan="6"><b>TOTAL SPEND</b></td><td class="a"><b style="font-size:17px;color:var(--gold)">${inr(spend)}</b></td><td></td></tr></table>`
+    : `<div class="empty" style="padding:34px 10px"><b style="font-size:42px">${it.length ? ico('search') : ico('receipt')}</b><h3>${it.length ? 'No entries match' : 'No entries yet'}</h3>${it.length ? 'Try clearing the search or category filter.' : 'Add your first expense using the form above.'}${it.length ? '' : '<br><br><button class="pri" data-act="focusform">＋ Add first entry</button>'}</div>`;
+  return { chips, table };
+}
+function renderNoteTable() {
+  const ch = $('#noteChips'), tw = $('#noteTable');
+  if (!ch || !tw) return renderNote();
+  const { chips, table } = noteRowsAndChipsHtml();
+  ch.innerHTML = chips;
+  tw.innerHTML = table;
+}
 function renderNote() {
   const n = note(), d = $('#dlg'); if (!n) { S.view = S.prev || 'notes'; d.hidden = true; return; }
   const it = S.items, ex = it.filter(e => e.type !== 'income'), spend = ex.reduce((s, e) => s + (+e.amount || 0), 0), inc = it.filter(e => e.type === 'income').reduce((s, e) => s + (+e.amount || 0), 0);
   const cats = {}, byDay = {}; ex.forEach(e => { const c = e.category || 'Other'; cats[c] = (cats[c] || 0) + (+e.amount || 0); byDay[e.date] = (byDay[e.date] || 0) + (+e.amount || 0); });
   const top = Object.entries(cats).sort((a, b) => b[1] - a[1]), days = Object.keys(byDay).sort(), mx = Math.max(1, ...Object.values(byDay));
   let a = 0; const grad = spend > 0 ? top.map(([, v], i) => { const s = a; a += v / spend * 100; return `${CC[i % 8]} ${s}% ${a}%`; }).join(',') : '';
-  const f = S.f.toLowerCase();
-  let rows = it.filter(e => (!S.cat || (e.category || 'Other') === S.cat) && (!f || [e.date, e.category, e.purpose, e.mode, e.description, e.notes, e.amount].join(' ').toLowerCase().includes(f)));
-  rows.sort((x, y) => S.sort === 'old' ? x.date.localeCompare(y.date) : S.sort === 'high' ? y.amount - x.amount : S.sort === 'low' ? x.amount - y.amount : y.date.localeCompare(x.date));
+  const { chips, table } = noteRowsAndChipsHtml();
   const e = it.find(x => x._id === S.eid) || {}, pct = n.budget ? spend / n.budget * 100 : 0, R = 40, C = 2 * Math.PI * R;
   const first = !d.querySelector('.sheet'), keepFs = document.activeElement?.id === 'fs';
+  const efSnap = (!first && !S.eid && $('#ef')) ? {
+    fd: $('#fd').value, ft: $('#ft').value, fc: $('#fc').value, fm: $('#fm').value,
+    fp: $('#fp').value, fa: $('#fa').value, fx: $('#fx').value, fn: $('#fn').value,
+    nt: $('#nt')?.value,
+    focusId: document.activeElement?.closest('#ef, #nt')?.id || '',
+    selStart: document.activeElement?.selectionStart,
+    selEnd: document.activeElement?.selectionEnd
+  } : null;
   const prevScroll = first ? 0 : d.scrollTop;
   d.hidden = false; d.querySelector('.sheet')?.remove();
   d.insertAdjacentHTML('beforeend', `<div class="sheet ${tint(n)}${first ? '' : ' noanim'}">
@@ -500,15 +554,20 @@ function renderNote() {
    <label class="w2">Notes<textarea id="fn" rows="2" placeholder="Bill no., reminder, anything extra…">${esc(e.notes || '')}</textarea></label>
    <div class="w4"><button class="pri">${S.eid ? `${ico('save')} Save changes` : '＋ Add entry'}</button>${S.eid ? '<button type="button" data-act="cx">Cancel</button>' : ''}</div></form>
   <div class="tools noprint"><input id="fs" placeholder="Search inside this note…" value="${esc(S.f)}"><select id="so"><option value="new">Newest first</option><option value="old" ${S.sort === 'old' ? 'selected' : ''}>Oldest first</option><option value="high" ${S.sort === 'high' ? 'selected' : ''}>Highest amount</option><option value="low" ${S.sort === 'low' ? 'selected' : ''}>Lowest amount</option></select></div>
-  ${top.length > 1 ? `<div class="chipf noprint"><button data-act="cf" data-c="" class="${S.cat ? '' : 'on'}">All</button>${[...new Set(it.map(x => x.category || 'Other'))].map(c => `<button data-act="cf" data-c="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${CATS[c] || ico('tag')} ${esc(c)}</button>`).join('')}</div>` : ''}
-  <div class="tw">${rows.length ? `<table><tr><th>Date</th><th>Type</th><th>Category</th><th>Purpose</th><th>Mode</th><th>Description / Notes</th><th class="a">Amount</th><th></th></tr>
-   ${rows.map((r, i) => `<tr class="row" style="--i:${Math.min(i, 12)}"><td>${r.date}</td><td>${r.type === 'income' ? '<span class="tag inc">Income</span>' : 'Expense'}</td><td><span class="tag">${CATS[r.category] || ico('tag')} ${esc(r.category)}</span></td><td><b>${esc(r.purpose)}</b></td><td>${esc(r.mode)}</td>
-   <td>${esc(r.description)}${r.notes ? `<br><small class="mu">${ico('note')} ${esc(r.notes)}</small>` : ''}</td><td class="a"><b>${r.type === 'income' ? '+' : ''}${inr(r.amount)}</b></td>
-   <td class="a"><button data-act="ee" data-i="${r._id}" title="Edit">✎</button> <button data-act="dup" data-i="${r._id}" title="Duplicate">⧉</button> <button class="dn" data-act="dx" data-i="${r._id}" title="Delete">✕</button></td></tr>`).join('')}
-   <tr class="totrow"><td colspan="6"><b>TOTAL SPEND</b></td><td class="a"><b style="font-size:17px;color:var(--gold)">${inr(spend)}</b></td><td></td></tr></table>`
-      : `<div class="empty" style="padding:34px 10px"><b style="font-size:42px">${it.length ? ico('search') : ico('receipt')}</b><h3>${it.length ? 'No entries match' : 'No entries yet'}</h3>${it.length ? 'Try clearing the search or category filter.' : 'Add your first expense using the form above.'}${it.length ? '' : '<br><br><button class="pri" data-act="focusform">＋ Add first entry</button>'}</div>`}</div></div>`);
+  <div id="noteChips">${chips}</div>
+  <div class="tw" id="noteTable">${table}</div></div>`);
   if (!first) d.scrollTop = prevScroll;
-  if (keepFs) { const x = $('#fs'); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }
+  if (efSnap && (efSnap.focusId || efSnap.fp || efSnap.fa || efSnap.fx || efSnap.fn)) {
+    ['fd', 'ft', 'fc', 'fm', 'fp', 'fa', 'fx', 'fn'].forEach(k => { if ($('#' + k) && efSnap[k] !== undefined) $('#' + k).value = efSnap[k]; });
+    if (efSnap.nt !== undefined && $('#nt')) $('#nt').value = efSnap.nt;
+    const fEl = efSnap.focusId ? $('#' + efSnap.focusId) : null;
+    if (fEl) {
+      fEl.focus();
+      if (typeof efSnap.selStart === 'number' && typeof fEl.setSelectionRange === 'function') {
+        try { fEl.setSelectionRange(efSnap.selStart, efSnap.selEnd); } catch {}
+      }
+    }
+  } else if (keepFs) { const x = $('#fs'); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }
   if (first) countUps();
   let savingEntry = false;
   $('#ef').onsubmit = async ev => {
@@ -525,13 +584,15 @@ function renderNote() {
       else if (titleVal && titleVal !== note()?.name) {
         await api(`/api/notes/${S.id}`, 'PUT', { name: titleVal }).catch(() => {});
       }
+      const activeId = S.id;
       const saved = wasEdit
         ? await api(`/api/expenses/${editId}`, 'PUT', b)
-        : await api(`/api/notes/${S.id}/expenses`, 'POST', b);
+        : await api(`/api/notes/${activeId}/expenses`, 'POST', b);
       if (saved && saved._id) {
         if (wasEdit) S.items = S.items.map(x => x._id === editId ? saved : x);
         else S.items = [saved, ...S.items];
-        const expMap = LS.get(K_EXP, {}); expMap[S.id] = S.items; LS.set(K_EXP, expMap);
+        const expMap = LS.get(K_EXP, {}); expMap[activeId] = S.items; LS.set(K_EXP, expMap);
+        syncNoteCardSummary(activeId);
       }
       toast(wasEdit ? '✔ Entry updated' : '✔ Entry added');
       S.eid = null;
@@ -544,7 +605,8 @@ function renderNote() {
         S.activeNote = null;
         $('#dlg').hidden = true;
         $('#dlg').innerHTML = '';
-        await load();
+        render();
+        load();
       }
     } catch {} finally {
       savingEntry = false;
@@ -552,8 +614,8 @@ function renderNote() {
       if (btnNow) { btnNow.disabled = false; btnNow.innerHTML = S.eid ? `${ico('save')} Save changes` : '＋ Add entry'; }
     }
   };
-  $('#fs').oninput = ev => { S.f = ev.target.value; renderNote(); };
-  $('#so').onchange = ev => { S.sort = ev.target.value; renderNote(); };
+  $('#fs').oninput = ev => { S.f = ev.target.value; renderNoteTable(); };
+  $('#so').onchange = ev => { S.sort = ev.target.value; renderNoteTable(); };
   $('#nt').onchange = async ev => {
     const val = ev.target.value.trim();
     if (!val) return;
@@ -561,6 +623,7 @@ function renderNote() {
       if (val !== 'Unknown') { try { await ensureSaved(val); load(); } catch {} }
       return;
     }
+    const cur = note(); if (cur) cur.name = val;
     try { await api(`/api/notes/${S.id}`, 'PUT', { name: val }); load(); } catch {}
   };
 }
@@ -587,15 +650,28 @@ function openDraft() {
   S.id = 'draft'; S.items = []; S.f = ''; S.cat = ''; S.eid = null; S.menu = '';
   S.view = 'note'; render(); $('#dlg').scrollTo(0, 0);
 }
+let openSeq = 0;
 async function openNote(id) {
+  const seq = ++openSeq;
   S.draft = null;
   S.prev = S.view === 'note' ? S.prev : S.view; S.id = id; S.f = ''; S.cat = ''; S.eid = null; S.menu = '';
+  S.activeNote = S.notes.find(x => x._id === id) || LS.get(K_NOTES, []).find(x => x._id === id) || null;
+  S.items = (LS.get(K_EXP, {})[id] || []).slice();
+  if (S.activeNote) {
+    S.view = 'note'; render(); $('#dlg').scrollTo(0, 0);
+  }
   try {
-    if (!S.notes.find(x => x._id === id)) S.notes = await api('/api/notes?view=notes');
-    S.activeNote = S.notes.find(x => x._id === id) || LS.get(K_NOTES, []).find(x => x._id === id) || await api(`/api/notes/${id}`).catch(() => null);
-    S.items = await api(`/api/notes/${id}/expenses`);
-  } catch { return; }
-  S.view = 'note'; render(); $('#dlg').scrollTo(0, 0);
+    if (!S.activeNote) {
+      if (!S.notes.find(x => x._id === id)) S.notes = await api('/api/notes?view=notes');
+      S.activeNote = S.notes.find(x => x._id === id) || await api(`/api/notes/${id}`).catch(() => null);
+    }
+    const items = await api(`/api/notes/${id}/expenses`);
+    if (seq !== openSeq || S.id !== id) return;
+    S.items = items;
+    S.view = 'note';
+    render();
+    if (!document.querySelector('#dlg .sheet')) $('#dlg').scrollTo(0, 0);
+  } catch {}
 }
 async function closeNote() {
   if (savingDraft) { try { await savingDraft; } catch {} }
@@ -607,7 +683,7 @@ async function closeNote() {
       S.draft = null;
     }
   }
-  S.view = S.prev || 'notes'; S.id = null; S.activeNote = null; $('#dlg').hidden = true; $('#dlg').innerHTML = ''; load();
+  S.view = S.prev || 'notes'; S.id = null; S.activeNote = null; $('#dlg').hidden = true; $('#dlg').innerHTML = ''; render(); load();
 }
 function summary() {
   const n = note(), t = S.items.filter(e => e.type !== 'income').reduce((s, e) => s + (+e.amount || 0), 0);
@@ -621,9 +697,11 @@ async function toBin(id) {
     render();
     return;
   }
-  try { await api('/api/notes/' + id, 'DELETE'); } catch { return; }
-  if (S.view === 'note') { S.view = S.prev || 'notes'; S.id = null; $('#dlg').hidden = true; $('#dlg').innerHTML = ''; }
-  await load(); toast('Moved to Bin — kept for 30 days', async () => { await api(`/api/notes/${id}/restore`, 'POST'); load(); });
+  S.notes = S.notes.filter(x => x._id !== id);
+  if (S.view === 'note') { S.view = S.prev || 'notes'; S.id = null; S.activeNote = null; $('#dlg').hidden = true; $('#dlg').innerHTML = ''; }
+  render();
+  try { await api('/api/notes/' + id, 'DELETE'); } catch { load(); return; }
+  load(); toast('Moved to Bin — kept for 30 days', async () => { await api(`/api/notes/${id}/restore`, 'POST'); load(); });
 }
 let creating = false;
 async function createNote() {
@@ -631,13 +709,13 @@ async function createNote() {
   const i = $('#nn'), name = i.value.trim();
   if (!name) { i.focus(); toast('Type a note name first, e.g. “Goa trip”'); return; }
   creating = true;
-  try {
-    const n = await api('/api/notes', 'POST', { name });
-    i.value = '';
-    S.view = 'notes';
-    await openNote(n._id);
-  } catch {}
-  finally { creating = false; }
+  i.value = '';
+  S.prev = 'notes';
+  S.draft = { _id: 'draft', name, color: '', pinned: false, archived: false, budget: 0 };
+  S.activeNote = null;
+  S.id = 'draft'; S.items = []; S.f = ''; S.cat = ''; S.eid = null; S.menu = '';
+  S.view = 'note'; render(); $('#dlg').scrollTo(0, 0);
+  try { await ensureSaved(name); } catch {} finally { creating = false; }
 }
 const upd = async (id, b, msg) => {
   if (id === 'draft' && S.draft) {
@@ -646,7 +724,19 @@ const upd = async (id, b, msg) => {
     renderNote();
     return;
   }
-  try { await api('/api/notes/' + id, 'PUT', b); if (msg) toast(msg); } catch { return; } load();
+  const target = S.notes.find(x => x._id === id) || (S.activeNote?._id === id ? S.activeNote : null);
+  if (target) {
+    Object.assign(target, b);
+    if (b.archived !== undefined && S.view !== 'note') S.notes = S.notes.filter(x => x._id !== id);
+    if (b.pinned) {
+      const idx = S.notes.findIndex(x => x._id === id);
+      if (idx > 0) { const [m] = S.notes.splice(idx, 1); S.notes.unshift(m); }
+    }
+    if (S.view === 'note') renderNote(); else render();
+  }
+  if (msg) toast(msg);
+  try { await api('/api/notes/' + id, 'PUT', b); } catch { load(); return; }
+  load();
 };
 document.addEventListener('click', async ev => {
   const t = ev.target.closest('[data-act]'), c = ev.target.closest('.card');
@@ -686,10 +776,28 @@ document.addEventListener('click', async ev => {
   }
   else if (a === 'ee') { S.eid = t.dataset.i; renderNote(); $('#dlg').scrollTo({ top: 300, behavior: 'smooth' }); }
   else if (a === 'cx') { S.eid = null; renderNote(); }
-  else if (a === 'cf') { S.cat = t.dataset.c; renderNote(); }
+  else if (a === 'cf') { S.cat = t.dataset.c; renderNoteTable(); }
   else if (a === 'focusform') { $('#fp').focus(); $('#fp').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-  else if (a === 'dx') { if (await askConfirm('Delete this entry?', 'This expense entry will be removed from the note.', 'Delete')) { try { await api('/api/expenses/' + t.dataset.i, 'DELETE'); toast('Entry deleted'); load(); } catch {} } }
-  else if (a === 'dup') { const e = S.items.find(x => x._id === t.dataset.i), { _id, createdAt, updatedAt, __v, noteId, ...b } = e; try { await api(`/api/notes/${S.id}/expenses`, 'POST', { ...b, date: today() }); toast('⧉ Duplicated with today’s date'); load(); } catch {} }
+  else if (a === 'dx') {
+    if (await askConfirm('Delete this entry?', 'This expense entry will be removed from the note.', 'Delete')) {
+      const eid = t.dataset.i;
+      S.items = S.items.filter(x => x._id !== eid);
+      const expMap = LS.get(K_EXP, {}); expMap[S.id] = S.items; LS.set(K_EXP, expMap);
+      syncNoteCardSummary(S.id); renderNote(); toast('Entry deleted');
+      try { await api('/api/expenses/' + eid, 'DELETE'); load(); } catch { load(); }
+    }
+  }
+  else if (a === 'dup') {
+    const e = S.items.find(x => x._id === t.dataset.i), { _id, createdAt, updatedAt, __v, noteId, ...b } = e;
+    const tmpId = tempId('e'), dupBody = { ...b, date: today() };
+    S.items = [{ ...dupBody, _id: tmpId, noteId: S.id }, ...S.items];
+    syncNoteCardSummary(S.id); renderNote(); toast('⧉ Duplicated with today’s date');
+    try {
+      const saved = await api(`/api/notes/${S.id}/expenses`, 'POST', dupBody);
+      if (saved && saved._id) { S.items = S.items.map(x => x._id === tmpId ? saved : x); const expMap = LS.get(K_EXP, {}); expMap[S.id] = S.items; LS.set(K_EXP, expMap); }
+      load();
+    } catch { load(); }
+  }
 });
 async function saveOrder() { render(); try { await api('/api/notes/reorder', 'PUT', { ids: S.notes.map(n => n._id) }); } catch {} }
 let drag = null; const gr = $('#grid');
@@ -700,14 +808,23 @@ gr.addEventListener('drop', async e => {
   const from = S.notes.findIndex(n => n._id === drag), [m] = S.notes.splice(from, 1); S.notes.splice(S.notes.findIndex(n => n._id === to), 0, m); drag = null; await saveOrder();
 });
 gr.addEventListener('dragend', () => { if (drag) { drag = null; render(); } });
-/* 3D tilt + moving light on cards (mouse only) */
+/* 3D tilt + moving light on cards (mouse only, rAF-throttled) */
+let tiltRaf = 0, tiltEv = null;
 gr.addEventListener('pointermove', e => {
   const c = e.target.closest('.card'); if (!c || S.edit || e.pointerType !== 'mouse') return;
-  const r = c.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
-  c.style.setProperty('--mx', x * 100 + '%'); c.style.setProperty('--my', y * 100 + '%');
-  c.style.transform = `perspective(900px) rotateX(${(.5 - y) * 9}deg) rotateY(${(x - .5) * 11}deg) translateZ(14px)`;
+  tiltEv = { c, x: e.clientX, y: e.clientY };
+  if (tiltRaf) return;
+  tiltRaf = requestAnimationFrame(() => {
+    tiltRaf = 0;
+    if (!tiltEv) return;
+    const { c: cardEl, x: cx, y: cy } = tiltEv, r = cardEl.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const x = (cx - r.left) / r.width, y = (cy - r.top) / r.height;
+    cardEl.style.setProperty('--mx', x * 100 + '%'); cardEl.style.setProperty('--my', y * 100 + '%');
+    cardEl.style.transform = `perspective(900px) rotateX(${(.5 - y) * 9}deg) rotateY(${(x - .5) * 11}deg) translateZ(14px)`;
+  });
 });
-gr.addEventListener('pointerout', e => { const c = e.target.closest('.card'); if (c && !c.contains(e.relatedTarget)) c.style.transform = ''; });
+gr.addEventListener('pointerout', e => { const c = e.target.closest('.card'); if (c && !c.contains(e.relatedTarget)) { if (tiltEv?.c === c) tiltEv = null; c.style.transform = ''; } });
 const openSearch = () => {
   $('#searchBox').classList.add('open');
   $('#qs').setAttribute('aria-expanded', 'true');
